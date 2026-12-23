@@ -1575,16 +1575,45 @@ describe('gh CLI account consent', () => {
     let answer = 'network';
     vi.stubGlobal('fetch', vi.fn(async () => {
       if (answer === 'network') throw new TypeError('fetch failed');
+      if (answer === 'user') return Response.json({ id: 9, login: 'cli-user', email: 'cli@example.com' });
       return Response.json({ message: 'Bad credentials' }, { status: 401 });
     }));
     await auth.setGhCliActive(true);
+    const status = async () => (await request(makeApp()).get('/api/source-control/github/auth/status').expect(200)).body;
 
-    await request(makeApp()).get('/api/source-control/github/auth/status').expect(200);
+    expect(await status()).toMatchObject({ status: 'temporarily-unavailable', connected: false });
     expect(await auth.isGhCliActiveForHost('github.com')).toBe(true);
 
+    answer = 'user';
+    expect(await status()).toMatchObject({ connected: true, user: { username: 'cli-user' }, cli: { active: true } });
+
     answer = 'rejected';
-    await request(makeApp()).get('/api/source-control/github/auth/status').expect(200);
+    expect(await status()).toMatchObject({ status: 'disconnected', connected: false });
     expect(await auth.isGhCliActiveForHost('github.com')).toBe(false);
+  });
+
+  it('reports the gh account as unavailable when its identity read fails after the token read succeeded', async () => {
+    let reads = 0;
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      reads += 1;
+      if (reads === 1) return Response.json({ id: 9, login: 'cli-user', email: 'cli@example.com' });
+      throw new TypeError('fetch failed');
+    }));
+    await auth.setGhCliActive(true);
+
+    const response = await request(makeApp()).get('/api/source-control/github/auth/status').expect(200);
+
+    expect(response.body).toMatchObject({ status: 'temporarily-unavailable', connected: false });
+    expect(await auth.isGhCliActiveForHost('github.com')).toBe(true);
+  });
+
+  it('keeps a saved account connected through a network failure while the gh switch is off', async () => {
+    await auth.setGitHubAuth({ accessToken: 'token-a', user: { id: 7, login: 'saved-user' } });
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('fetch failed'); }));
+
+    const response = await request(makeApp()).get('/api/source-control/github/auth/status').expect(200);
+
+    expect(response.body).toMatchObject({ connected: true, user: { username: 'saved-user' }, cli: { active: false } });
   });
 
   it('keeps the switch to the gh account while gh gives no answer and drops it once gh has no login or is gone', async () => {
